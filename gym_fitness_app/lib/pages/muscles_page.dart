@@ -26,6 +26,7 @@ class _MusclesPageState extends State<MusclesPage> {
 
   Future<void> _loadMuscles() async {
     final data = await AppDatabase.instance.getMusclesWithExerciseCount();
+    if (!mounted) return;
     setState(() => _muscles = data);
   }
 
@@ -37,9 +38,14 @@ class _MusclesPageState extends State<MusclesPage> {
     final image = img.decodeImage(bytes);
     if (image == null) return null;
 
+    final resized = img.copyResize(image, width: 512);
+
     final dir = await getApplicationDocumentsDirectory();
     final fileName = 'exercise_${DateTime.now().millisecondsSinceEpoch}.jpg';
     final filePath = '${dir.path}/$fileName';
+    // BUG FIX: the file was never written before, so new exercises
+    // pointed to an image that didn't exist.
+    await File(filePath).writeAsBytes(img.encodeJpg(resized, quality: 85));
 
     return filePath;
   }
@@ -208,11 +214,11 @@ class _MusclesPageState extends State<MusclesPage> {
         itemCount: _muscles.length,
         itemBuilder: (context, index) {
           final muscle = _muscles[index];
+          final onCard = Theme.of(context).colorScheme.onPrimaryContainer;
           return Card(
-            color: Theme.of(context).colorScheme.primary,
+            color: Theme.of(context).colorScheme.primaryContainer,
             margin: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-            elevation: 3,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: () {
                 Navigator.push(
@@ -245,12 +251,12 @@ class _MusclesPageState extends State<MusclesPage> {
                         children: [
                           Text(
                             muscle['name'],
-                            style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
+                            style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold, color: onCard),
                           ),
                           const SizedBox(height: 8),
                           Text(
                             'Primary: ${muscle['primary_count']}\nSecondary: ${muscle['secondary_count']}',
-                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: onCard),
                           ),
                         ],
                       ),

@@ -1,12 +1,15 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:gym_fitness_app/pages/sets_page.dart';
+import 'exercise_info_page.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:image/image.dart' as img;
 import '../database/app_database.dart';
 import '../models/exercise_model.dart';
 import '../models/muscle_model.dart';
+import 'package:provider/provider.dart';
+import '../providers/unit_provider.dart';
 
 class ExercisesPage extends StatefulWidget {
   final int muscleId;
@@ -204,12 +207,14 @@ class _ExercisesPageState extends State<ExercisesPage> {
                   final name = nameController.text.trim();
                   if (name.isEmpty || selectedPrimary.isEmpty) return;
 
-                  final updatedExercise = ExerciseModel(
-                    id: exercise.id,
+                  // copyWith keeps fields this dialog doesn't edit
+                  // (e.g. the description from the Info page).
+                  final updatedExercise = exercise.copyWith(
                     name: name,
                     primaryMuscleIDs: selectedPrimary,
                     secondaryMuscleIDs:
-                    selectedSecondary.isEmpty ? null : selectedSecondary,
+                        selectedSecondary.isEmpty ? null : selectedSecondary,
+                    clearSecondary: selectedSecondary.isEmpty,
                     image: selectedImage,
                   );
 
@@ -278,15 +283,14 @@ class _ExercisesPageState extends State<ExercisesPage> {
             builder: (_) => SetsPage(
               exerciseId: exercise.id!,
               exerciseName: exercise.name,
-              unitSetting: 'kg', // or use Provider if needed
+              unitSetting: context.read<UnitProvider>().unit,
             ),
           ),
         );
       },
       child: Card(
-        color: Theme.of(context).colorScheme.primary,
+        color: Theme.of(context).colorScheme.primaryContainer,
         margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        elevation: 3,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
         ),
@@ -308,22 +312,29 @@ class _ExercisesPageState extends State<ExercisesPage> {
                   children: [
                     Text(
                       exercise.name,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 25,
                         fontWeight: FontWeight.bold,
+                        color: Theme.of(context).colorScheme.onPrimaryContainer,
                       ),
                     ),
                     const SizedBox(height: 5),
                     if (exercise.primaryMuscleIDs.isNotEmpty)
                       Text(
                         'Primary: ${_allMuscles.where((m) => exercise.primaryMuscleIDs.contains(m.id)).map((m) => m.name).join(', ')}',
-                        style: const TextStyle(fontSize: 16, color: Colors.black54),
+                        style: TextStyle(
+                          fontSize: 16,
+                          color: Theme.of(context).colorScheme.onPrimaryContainer.withValues(alpha: 0.7),
+                        ),
                       ),
                     if (exercise.secondaryMuscleIDs != null &&
                         exercise.secondaryMuscleIDs!.isNotEmpty)
                       Text(
                         'Secondary: ${_allMuscles.where((m) => exercise.secondaryMuscleIDs!.contains(m.id)).map((m) => m.name).join(', ')}',
-                        style: const TextStyle(fontSize: 16, color: Colors.black54),
+                        style: TextStyle(
+                          fontSize: 16,
+                          color: Theme.of(context).colorScheme.onPrimaryContainer.withValues(alpha: 0.7),
+                        ),
                       ),
                   ],
                 ),
@@ -331,10 +342,23 @@ class _ExercisesPageState extends State<ExercisesPage> {
               Column(
                 children: [
                   IconButton(
+                    tooltip: 'Info, photos & videos',
+                    icon: const Icon(Icons.info_outline),
+                    color: Theme.of(context).colorScheme.onPrimaryContainer,
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ExerciseInfoPage(exerciseId: exercise.id!),
+                      ),
+                    ),
+                  ),
+                  IconButton(
                     icon: const Icon(Icons.edit),
+                    color: Theme.of(context).colorScheme.onPrimaryContainer,
                     onPressed: () => _editExercise(exercise),
                   ),
                   IconButton(
+                    color: Theme.of(context).colorScheme.onPrimaryContainer,
                     icon: const Icon(Icons.delete),
                     onPressed: () =>
                         _deleteExercise(exercise.id!, exercise.name),
@@ -402,7 +426,7 @@ class _ExercisesPageState extends State<ExercisesPage> {
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Divider(
                     thickness: 3,
-                    color: colorScheme.primary.withOpacity(0.7),
+                    color: colorScheme.primary.withValues(alpha: 0.7),
                     indent: 20,
                     endIndent: 20,
                   ),

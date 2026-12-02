@@ -90,15 +90,15 @@ class _ExerciseLogPageState extends State<ExerciseLogPage> {
       margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
       padding: EdgeInsets.symmetric(vertical: vertical),
       decoration: BoxDecoration(
-        color: Colors.grey[200],
+        color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: Colors.grey),
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
       ),
       child: Center(
         child: Text(
           value,
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: fontSize),
+          style: TextStyle(fontSize: fontSize, color: Theme.of(context).colorScheme.onSurface),
         ),
       ),
     );

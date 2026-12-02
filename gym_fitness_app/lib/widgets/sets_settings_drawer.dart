@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../pages/exercise_info_page.dart';
 import '../pages/plots_page.dart';
 
 class SetsSettingsDrawer extends StatefulWidget {
@@ -162,13 +163,20 @@ class _SetsSettingsDrawerState extends State<SetsSettingsDrawer> {
               );
             },
           ),
-          // ListTile(
-          //   title: const Text('Information'),
-          //   leading: const Icon(Icons.info_outline),
-          //   onTap: () {
-          //     // TODO: navigate to info page
-          //   },
-          // ),
+          ListTile(
+            title: const Text('Information'),
+            subtitle: const Text('Photos, videos and how to perform it'),
+            leading: const Icon(Icons.info_outline),
+            onTap: () {
+              Navigator.pop(context); // close the drawer first
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ExerciseInfoPage(exerciseId: widget.exerciseId),
+                ),
+              );
+            },
+          ),
         ],
       ),
     );

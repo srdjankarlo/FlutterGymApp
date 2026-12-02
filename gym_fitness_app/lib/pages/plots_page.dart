@@ -297,17 +297,17 @@ class _PlotsPageState extends State<PlotsPage> {
       statLines: [
         HorizontalLine(
           y: maxV,
-          color: base.withOpacity(0.9),
+          color: base.withValues(alpha: 0.9),
           strokeWidth: 1.5,
         ),
         HorizontalLine(
           y: minV,
-          color: base.withOpacity(0.4),
+          color: base.withValues(alpha: 0.4),
           strokeWidth: 1.5,
         ),
         HorizontalLine(
           y: avg,
-          color: base.withOpacity(0.6),
+          color: base.withValues(alpha: 0.6),
           dashArray: [6, 4],
           strokeWidth: 1,
         ),

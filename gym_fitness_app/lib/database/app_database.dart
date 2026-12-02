@@ -1,21 +1,36 @@
+import 'dart:io';
+
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 
 import '../models/muscle_model.dart';
 import '../models/exercise_model.dart';
 import '../models/set_model.dart';
+import '../models/exercise_media_model.dart';
+import '../models/routine_model.dart';
 
 class AppDatabase {
   // ====== SINGLETON PATTERN ======
   static final AppDatabase instance = AppDatabase._init();
   static Database? _database;
+  static Future<Database>? _opening;
 
   AppDatabase._init();
 
+  /// Returns the open database.
+  ///
+  /// Several widgets ask for the database at the same moment (e.g. when a page
+  /// is rebuilt after the app comes back from the background). The old version
+  /// could start opening it twice in parallel; now every caller waits for the
+  /// same opening. If Android ever closed it, it is opened again.
   Future<Database> get database async {
-    if (_database != null) return _database!;
-    _database = await _initDB('gym_fitness.db');
-    return _database!;
+    final db = _database;
+    if (db != null && db.isOpen) return db;
+    _opening ??= _initDB('gym_fitness.db').then((opened) {
+      _database = opened;
+      return opened;
+    }).whenComplete(() => _opening = null);
+    return _opening!;
   }
 
   // ====== INITIALIZATION ======
@@ -24,13 +39,58 @@ class AppDatabase {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onConfigure: (db) async {
         // Enable foreign keys for cascading deletes
         await db.execute('PRAGMA foreign_keys = ON');
       },
-      onCreate: _createDB,
+      onCreate: (db, version) async {
+        await _createDB(db, version);
+        await _createV2(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE exercises ADD COLUMN description TEXT');
+          await _createV2(db);
+        }
+      },
     );
+  }
+
+  /// Version 2 tables: exercise photos/videos and routines.
+  /// Runs on fresh installs and as an upgrade for existing users (their data
+  /// is kept). The exercises.description column is added in onUpgrade.
+  Future<void> _createV2(Database db) async {
+    await db.execute('''
+      CREATE TABLE exercise_media (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        exercise_id INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        path TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (exercise_id) REFERENCES exercises (id) ON DELETE CASCADE
+      );
+    ''');
+    await db.execute('''
+      CREATE TABLE routines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        notes TEXT,
+        created_at TEXT NOT NULL
+      );
+    ''');
+    await db.execute('''
+      CREATE TABLE routine_exercises (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        routine_id INTEGER NOT NULL,
+        exercise_id INTEGER NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        target_sets INTEGER NOT NULL DEFAULT 3,
+        target_reps INTEGER NOT NULL DEFAULT 10,
+        FOREIGN KEY (routine_id) REFERENCES routines (id) ON DELETE CASCADE,
+        FOREIGN KEY (exercise_id) REFERENCES exercises (id) ON DELETE CASCADE
+      );
+    ''');
   }
 
   Future<void> _createDB(Database db, int version) async {
@@ -50,7 +110,8 @@ class AppDatabase {
         primary_muscle_ids TEXT NOT NULL,
         name TEXT NOT NULL,
         image TEXT,
-        secondary_muscle_ids TEXT
+        secondary_muscle_ids TEXT,
+        description TEXT
       );
     ''');
 
@@ -322,14 +383,167 @@ class AppDatabase {
     );
   }
 
+  Future<ExerciseModel?> getExercise(int id) async {
+    final db = await database;
+    final rows = await db.query('exercises', where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isEmpty ? null : ExerciseModel.fromMap(rows.first);
+  }
+
+  Future<void> updateExerciseDescription(int id, String? description) async {
+    final db = await database;
+    await db.update('exercises', {'description': description},
+        where: 'id = ?', whereArgs: [id]);
+  }
+
   Future<int> deleteExercise(int id) async {
     final db = await instance.database;
-    // sets will be deleted automatically due to ON DELETE CASCADE
+    // Remove the exercise's photo/video files from storage first; the rows
+    // themselves (sets, media, routine entries) go via ON DELETE CASCADE.
+    for (final m in await getMediaForExercise(id)) {
+      await _deleteFileQuietly(m.path);
+    }
     return await db.delete(
       'exercises',
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  // ====== EXERCISE MEDIA (photos / videos) ======
+  Future<List<ExerciseMediaModel>> getMediaForExercise(int exerciseId) async {
+    final db = await database;
+    final rows = await db.query('exercise_media',
+        where: 'exercise_id = ?', whereArgs: [exerciseId], orderBy: 'position, id');
+    return rows.map(ExerciseMediaModel.fromMap).toList();
+  }
+
+  Future<int> insertMedia(ExerciseMediaModel media) async {
+    final db = await database;
+    return db.insert('exercise_media', media.toMap()..remove('id'));
+  }
+
+  /// Saves a new order: the list position becomes the stored position.
+  Future<void> reorderMedia(List<ExerciseMediaModel> ordered) async {
+    final db = await database;
+    final batch = db.batch();
+    for (var i = 0; i < ordered.length; i++) {
+      batch.update('exercise_media', {'position': i},
+          where: 'id = ?', whereArgs: [ordered[i].id]);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> deleteMedia(ExerciseMediaModel media) async {
+    final db = await database;
+    await db.delete('exercise_media', where: 'id = ?', whereArgs: [media.id]);
+    await _deleteFileQuietly(media.path);
+  }
+
+  Future<void> _deleteFileQuietly(String path) async {
+    try {
+      final f = File(path);
+      if (await f.exists()) await f.delete();
+    } catch (_) {
+      // A missing file is not worth crashing over.
+    }
+  }
+
+  // ====== ROUTINES ======
+  Future<List<Map<String, dynamic>>> getRoutinesWithCounts() async {
+    final db = await database;
+    return db.rawQuery('''
+      SELECT r.*, COUNT(re.id) AS exercise_count
+      FROM routines r
+      LEFT JOIN routine_exercises re ON re.routine_id = r.id
+      GROUP BY r.id
+      ORDER BY r.name COLLATE NOCASE
+    ''');
+  }
+
+  Future<RoutineModel?> getRoutine(int id) async {
+    final db = await database;
+    final rows = await db.query('routines', where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isEmpty ? null : RoutineModel.fromMap(rows.first);
+  }
+
+  Future<int> insertRoutine(RoutineModel routine) async {
+    final db = await database;
+    return db.insert('routines', routine.toMap()..remove('id'));
+  }
+
+  Future<void> updateRoutine(RoutineModel routine) async {
+    final db = await database;
+    await db.update('routines', routine.toMap(), where: 'id = ?', whereArgs: [routine.id]);
+  }
+
+  Future<void> deleteRoutine(int id) async {
+    final db = await database;
+    await db.delete('routines', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<List<RoutineExerciseModel>> getRoutineExercises(int routineId) async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT re.*, e.name AS exercise_name, e.image AS exercise_image
+      FROM routine_exercises re
+      JOIN exercises e ON e.id = re.exercise_id
+      WHERE re.routine_id = ?
+      ORDER BY re.position, re.id
+    ''', [routineId]);
+    return rows.map(RoutineExerciseModel.fromMap).toList();
+  }
+
+  Future<void> addExercisesToRoutine(int routineId, List<int> exerciseIds) async {
+    final db = await database;
+    final maxRow = await db.rawQuery(
+        'SELECT MAX(position) AS m FROM routine_exercises WHERE routine_id = ?', [routineId]);
+    var next = ((maxRow.first['m'] as int?) ?? -1) + 1;
+    final batch = db.batch();
+    for (final id in exerciseIds) {
+      batch.insert('routine_exercises',
+          RoutineExerciseModel(routineId: routineId, exerciseId: id, position: next++)
+              .toMap()
+            ..remove('id'));
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> updateRoutineExercise(RoutineExerciseModel item) async {
+    final db = await database;
+    final map = item.toMap();
+    await db.update('routine_exercises', map, where: 'id = ?', whereArgs: [item.id]);
+  }
+
+  Future<void> reorderRoutineExercises(List<RoutineExerciseModel> ordered) async {
+    final db = await database;
+    final batch = db.batch();
+    for (var i = 0; i < ordered.length; i++) {
+      batch.update('routine_exercises', {'position': i},
+          where: 'id = ?', whereArgs: [ordered[i].id]);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> deleteRoutineExercise(int id) async {
+    final db = await database;
+    await db.delete('routine_exercises', where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// How many sets were logged today for each of the given exercises.
+  Future<Map<int, int>> getTodaySetCounts(List<int> exerciseIds) async {
+    if (exerciseIds.isEmpty) return {};
+    final db = await database;
+    final now = DateTime.now();
+    // Timestamps are stored as local ISO-8601 strings, so comparing strings
+    // against today's midnight works.
+    final midnight = DateTime(now.year, now.month, now.day).toIso8601String();
+    final placeholders = List.filled(exerciseIds.length, '?').join(',');
+    final rows = await db.rawQuery('''
+      SELECT exercise_id, COUNT(*) AS c FROM sets
+      WHERE timestamp >= ? AND exercise_id IN ($placeholders)
+      GROUP BY exercise_id
+    ''', [midnight, ...exerciseIds]);
+    return {for (final r in rows) r['exercise_id'] as int: r['c'] as int};
   }
 
   // ====== CLOSE DATABASE ======
